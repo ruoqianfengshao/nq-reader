@@ -199,7 +199,6 @@ function loadReport(): Promise<string> {
     for (let attempt = 0; attempt < 30; attempt += 1) {
       try {
         const report = loadReportFromPage();
-        if (!/网络质量体检报告/.test(report)) throw new Error("NodeQuality 尚未加载完整报告");
         debug("page data loaded", { length: report.length });
         return report;
       } catch (error) {

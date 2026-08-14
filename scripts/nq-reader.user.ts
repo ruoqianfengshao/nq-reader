@@ -3,8 +3,7 @@ import type { Severity, UseCaseVerdict } from "../src/analyzerTypes";
 
 const TAB_ID = "nq-reader-summary";
 const PANEL_ID = "nq-reader-summary-panel";
-const NODE_SEEK_TAB_ID = "nq-reader-nodeseek-tab";
-const NODE_SEEK_PANEL_ID = "nq-reader-nodeseek-panel";
+const STYLE_ID = "nq-reader-styles";
 const REPORT_CACHE_PREFIX = "nq-reader:report:";
 const REPORT_CACHE_TTL = 24 * 60 * 60 * 1000;
 let reportPromise: Promise<string> | undefined;
@@ -15,13 +14,18 @@ declare function GM_addValueChangeListener<T>(key: string, listener: (key: strin
 declare function GM_openInTab(url: string, options: { active: boolean; insert: boolean; setParent: boolean }): { close(): void };
 
 type CachedReport = { report?: string; error?: string; savedAt: number };
+type NodeSeekInstance = { tab: HTMLElement; panel: HTMLElement };
+
+const nodeSeekInstances = new WeakMap<HTMLElement, NodeSeekInstance[]>();
 
 function debug(event: string, details?: unknown) {
   console.info(`[NQ Reader] ${event}`, details ?? "");
 }
 
 function addStyles() {
+  if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement("style");
+  style.id = STYLE_ID;
   style.textContent = `
     #viewport-wrapper.nq-reader-active { min-width: 0 !important; width: 100% !important; }
     #viewport-wrapper #${PANEL_ID} { display: none; box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; margin-top: 10px; overflow-x: hidden; color: #edf5f2; font: 15px/1.6 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
@@ -535,11 +539,6 @@ function renderReport(report: string) {
   renderReportInto(target, report);
 }
 
-function renderNodeSeekReport(report: string) {
-  const target = document.getElementById(NODE_SEEK_PANEL_ID)!;
-  renderReportInto(target, report);
-}
-
 function renderReportInto(target: HTMLElement, report: string) {
   const result = analyzeReport(report);
   const panel = document.createElement("section");
@@ -617,25 +616,18 @@ async function cacheReportFromNodeQuality() {
   }
 }
 
-function nodeSeekReportLink() {
-  return document.querySelector<HTMLAnchorElement>("article.post-content a[href*='nodequality.com/r/']");
-}
-
-function renderNodeSeekLoading(message = "报告正在解析中…") {
-  const target = document.getElementById(NODE_SEEK_PANEL_ID);
-  if (!target) return;
+function renderNodeSeekLoading(target: HTMLElement, message = "报告正在解析中…") {
   target.innerHTML = `<div class="nqr-panel"><div class="nqr-loading"><div><strong>${message}</strong><span>正在后台读取 NodeQuality 完整报告</span></div></div></div>`;
 }
 
-async function loadNodeSeekReport(token: string, reportUrl: string) {
-  const target = document.getElementById(NODE_SEEK_PANEL_ID)!;
+async function loadNodeSeekReport(token: string, reportUrl: string, target: HTMLElement) {
   const cached = await GM_getValue<CachedReport | null>(reportCacheKey(token), null);
   if (cached?.report && Date.now() - cached.savedAt < REPORT_CACHE_TTL) {
-    renderNodeSeekReport(cached.report);
+    renderReportInto(target, cached.report);
     return;
   }
 
-  renderNodeSeekLoading();
+  renderNodeSeekLoading(target);
   await GM_setValue<CachedReport | null>(reportCacheKey(token), null);
   const reportTab = GM_openInTab(reportUrl, { active: false, insert: true, setParent: true });
   const timeout = window.setTimeout(() => {
@@ -647,7 +639,7 @@ async function loadNodeSeekReport(token: string, reportUrl: string) {
     window.clearTimeout(timeout);
     if (value.report) {
       reportTab.close();
-      renderNodeSeekReport(value.report);
+      renderReportInto(target, value.report);
       return;
     }
     target.innerHTML = `<div class="nqr-error">无法读取 NodeQuality 报告：${value.error ?? "未知错误"}</div>`;
@@ -656,38 +648,61 @@ async function loadNodeSeekReport(token: string, reportUrl: string) {
 
 function installNodeSeek() {
   const content = document.querySelector<HTMLElement>("article.post-content");
-  const magicTabs = content?.querySelector<HTMLElement>(".nsk-magic-tabs");
-  const reportLink = nodeSeekReportLink();
-  if (!content || !magicTabs || !reportLink || document.getElementById(NODE_SEEK_TAB_ID)) return false;
+  if (!content) return false;
 
-  const token = reportToken(reportLink.href);
-  if (!token) return false;
-  addStyles();
+  const reportLinks = Array.from(content.querySelectorAll<HTMLAnchorElement>("a[href*='nodequality.com/r/']"));
+  const magicTabsList = Array.from(content.querySelectorAll<HTMLElement>(".nsk-magic-tabs"));
+  let installed = false;
 
-  const tab = document.createElement("div");
-  tab.id = NODE_SEEK_TAB_ID;
-  tab.className = "nsk-magic-tab-title nq-reader-nodeseek-tab";
-  tab.innerHTML = "<span class=\"emoji\">✨</span>NQ Reader 总结";
-  const panel = document.createElement("div");
-  panel.id = NODE_SEEK_PANEL_ID;
-  panel.className = "nq-reader-nodeseek-panel";
-  panel.innerHTML = `<div class="nqr-panel"><div class="nqr-loading"><div><strong>报告正在解析中…</strong><span>正在后台读取 NodeQuality 完整报告</span></div></div></div>`;
-  tab.addEventListener("click", () => {
-    magicTabs.classList.add("nq-reader-nodeseek-active");
-    panel.style.display = "block";
-    magicTabs.querySelectorAll(".nsk-magic-tab-title").forEach((item) => item.classList.toggle("is-active", item === tab));
+  reportLinks.forEach((reportLink) => {
+    if (reportLink.dataset.nqReaderInstalled) return;
+    const magicTabs = [...magicTabsList]
+      .reverse()
+      .find((tabs) => Boolean(tabs.compareDocumentPosition(reportLink) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const token = reportToken(reportLink.href);
+    if (!magicTabs || !token) return;
+
+    addStyles();
+    reportLink.dataset.nqReaderInstalled = "true";
+    installed = true;
+
+    const tab = document.createElement("div");
+    tab.className = "nsk-magic-tab-title nq-reader-nodeseek-tab";
+    tab.innerHTML = "<span class=\"emoji\">✨</span>NQ Reader 总结";
+    const panel = document.createElement("div");
+    panel.className = "nq-reader-nodeseek-panel";
+    renderNodeSeekLoading(panel);
+
+    let instances = nodeSeekInstances.get(magicTabs);
+    if (!instances) {
+      instances = [];
+      nodeSeekInstances.set(magicTabs, instances);
+      magicTabs.addEventListener("click", (event) => {
+        const clickedTab = (event.target as Element).closest(".nsk-magic-tab-title");
+        const currentInstances = nodeSeekInstances.get(magicTabs) ?? [];
+        if (!clickedTab || currentInstances.some((instance) => instance.tab === clickedTab)) return;
+        magicTabs.classList.remove("nq-reader-nodeseek-active");
+        currentInstances.forEach((instance) => {
+          instance.panel.style.display = "none";
+          instance.tab.classList.remove("is-active");
+        });
+      });
+    }
+    instances.push({ tab, panel });
+    tab.addEventListener("click", () => {
+      magicTabs.classList.add("nq-reader-nodeseek-active");
+      instances.forEach((instance) => {
+        instance.panel.style.display = instance.panel === panel ? "block" : "none";
+        instance.tab.classList.toggle("is-active", instance.tab === tab);
+      });
+      magicTabs.querySelectorAll(".nsk-magic-tab-title").forEach((item) => item.classList.toggle("is-active", item === tab));
+    });
+    magicTabs.append(tab);
+    magicTabs.after(panel);
+    void loadNodeSeekReport(token, reportLink.href, panel);
   });
-  magicTabs.addEventListener("click", (event) => {
-    const clickedTab = (event.target as Element).closest(".nsk-magic-tab-title");
-    if (!clickedTab || clickedTab === tab) return;
-    magicTabs.classList.remove("nq-reader-nodeseek-active");
-    panel.style.display = "none";
-    tab.classList.remove("is-active");
-  });
-  magicTabs.append(tab);
-  magicTabs.after(panel);
-  void loadNodeSeekReport(token, reportLink.href);
-  return true;
+
+  return installed;
 }
 
 function bootNodeQuality() {
@@ -701,7 +716,7 @@ function bootNodeQuality() {
 
 function bootNodeSeek() {
   const observer = new MutationObserver(() => {
-    if (installNodeSeek()) observer.disconnect();
+    installNodeSeek();
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
   installNodeSeek();

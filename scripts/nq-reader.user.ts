@@ -646,20 +646,40 @@ async function loadNodeSeekReport(token: string, reportUrl: string, target: HTML
   });
 }
 
+function nodeQualityReportUrl(link: HTMLAnchorElement): string | undefined {
+  try {
+    const url = new URL(link.href);
+    const target = url.hostname === "www.nodeseek.com" && url.pathname === "/jump"
+      ? url.searchParams.get("to")
+      : url.href;
+    if (!target) return;
+
+    const reportUrl = new URL(target);
+    return reportUrl.hostname === "nodequality.com" && /^\/r\/[^/]+\/?$/.test(reportUrl.pathname)
+      ? reportUrl.href
+      : undefined;
+  } catch {
+    return;
+  }
+}
+
 function installNodeSeek() {
   const content = document.querySelector<HTMLElement>("article.post-content");
   if (!content) return false;
 
-  const reportLinks = Array.from(content.querySelectorAll<HTMLAnchorElement>("a[href*='nodequality.com/r/']"));
+  const reportLinks = Array.from(content.querySelectorAll<HTMLAnchorElement>("a")).flatMap((link) => {
+    const reportUrl = nodeQualityReportUrl(link);
+    return reportUrl ? [{ link, reportUrl }] : [];
+  });
   const magicTabsList = Array.from(content.querySelectorAll<HTMLElement>(".nsk-magic-tabs"));
   let installed = false;
 
-  reportLinks.forEach((reportLink) => {
+  reportLinks.forEach(({ link: reportLink, reportUrl }) => {
     if (reportLink.dataset.nqReaderInstalled) return;
     const magicTabs = [...magicTabsList]
       .reverse()
       .find((tabs) => Boolean(tabs.compareDocumentPosition(reportLink) & Node.DOCUMENT_POSITION_FOLLOWING));
-    const token = reportToken(reportLink.href);
+    const token = reportToken(reportUrl);
     if (!magicTabs || !token) return;
 
     addStyles();
@@ -699,7 +719,7 @@ function installNodeSeek() {
     });
     magicTabs.append(tab);
     magicTabs.after(panel);
-    void loadNodeSeekReport(token, reportLink.href, panel);
+    void loadNodeSeekReport(token, reportUrl, panel);
   });
 
   return installed;
